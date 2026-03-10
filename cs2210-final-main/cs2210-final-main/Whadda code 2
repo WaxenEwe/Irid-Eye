@@ -1,0 +1,99 @@
+#!/usr/bin/python3
+import RPi.GPIO as GPIO
+from time import sleep
+import time
+import colorsys
+import os
+from PIL import Image, ImageDraw, ImageFont
+import argparse
+
+# Command-line argument for OLED screen
+parser = argparse.ArgumentParser(prog='whadda_you_see', description='Determine and display color from TCS3200 color sensor')
+parser.add_argument('--OLED', help='Add if OLED screen is installed', action='store_true', default=False)
+args = parser.parse_args()
+OLED_SCREEN_INSTALLED = args.OLED
+
+if OLED_SCREEN_INSTALLED:
+    import adafruit_ssd1306
+    from board import SCL, SDA
+    import busio
+
+GPIO.setmode(GPIO.BCM)
+
+# Pin configuration
+NUM_CYCLES = 10
+S0, S1, S2, S3, Out, Button = 5, 6, 13, 19, 26, 20
+
+if OLED_SCREEN_INSTALLED:
+    i2c = busio.I2C(SCL, SDA)
+    oled = adafruit_ssd1306.SSD1306_I2C(128, 64, i2c)
+    oled.fill(0)
+
+# GPIO setup
+GPIO.setup(S0, GPIO.OUT)
+GPIO.setup(S1, GPIO.OUT)
+GPIO.setup(S2, GPIO.OUT)
+GPIO.setup(S3, GPIO.OUT)
+GPIO.setup(Out, GPIO.IN, pull_up_down=GPIO.PUD_UP)
+GPIO.setup(Button, GPIO.IN, pull_up_down=GPIO.PUD_UP)
+
+# Color reading setup
+pin_reading_seq = [[GPIO.LOW, GPIO.LOW], [GPIO.HIGH, GPIO.HIGH], [GPIO.LOW, GPIO.HIGH], [GPIO.HIGH, GPIO.LOW]]
+RGBW = [0, 0, 0, 0]
+GPIO.output(S0, GPIO.LOW)
+GPIO.output(S1, GPIO.HIGH)
+
+def write_hex_to_file(hue_deg):
+    hex_color = f"#{int(hue_deg):02x}0000"  # Convert hue to hex, assuming red channel representation
+    with open("color_data.txt", "a") as file:
+        file.write(f"Hue (in degrees): {hue_deg}, Hex Color: {hex_color}\n")
+
+def read_color():
+    for idx, pin_states in enumerate(pin_reading_seq):
+        GPIO.output(S2, pin_states[0])
+        GPIO.output(S3, pin_states[1])
+        time.sleep(0.01)
+        start = time.time()
+        for _ in range(NUM_CYCLES):
+            GPIO.wait_for_edge(Out, GPIO.FALLING)
+        duration = time.time() - start
+        RGBW[idx] = ((NUM_CYCLES / duration) / 10000) * 255
+
+    # Normalize RGB values
+    RGBW[0], RGBW[1], RGBW[2] = [RGBW[i] / RGBW[3] for i in range(3)]
+    HSV_val = colorsys.rgb_to_hsv(RGBW[0], RGBW[1], RGBW[2])
+
+    color_str = ""
+    hue_deg = round(HSV_val[0] * 360)
+    sat_perc = round(HSV_val[1] * 100)
+
+    if sat_perc < 35:
+        color_str = "Black/Dark"
+    elif 0 <= hue_deg < 10 or hue_deg > 357:
+        color_str = "ORANGE"
+    elif 10 < hue_deg < 40:
+        color_str = "YELLOW"
+    elif 45 < hue_deg < 160:
+        color_str = "GREEN"
+    elif 210 < hue_deg < 270:
+        color_str = "BLUE"
+    elif 270 < hue_deg < 330:
+        color_str = "PURPLE"
+    elif 340 < hue_deg < 356:
+        color_str = "RED"
+    else:
+        color_str = "No valid color detected"
+
+    # Save hue in hexadecimal
+    write_hex_to_file(hue_deg)
+    return color_str, HSV_val
+
+print("Whadda you see?\n===============\n\nPush button to get color info\n")
+
+while True:
+    color_str, HSV_val = read_color()
+    if GPIO.input(Button) == GPIO.LOW:
+        print(f"Detected color: {color_str}")
+        print(f"Hue: {HSV_val[0] * 360}\n")
+        os.system(f'pico2wave -w tts.wav "{color_str}" && aplay tts.wav')
+        print("=================\n")
